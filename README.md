@@ -72,7 +72,8 @@ This action installs the LUPINE `libcuda` and `libnvidia-ml` shim libraries. It
 does not install CUDA runtime libraries, CUDA development tools, or
 `nvidia-smi`; install those separately if your job needs them, we recommend [this action](https://github.com/Jimver/cuda-toolkit).
 
-To give the rest of the job a GPU, set `gpu`. The action runs
+To give the rest of the job a GPU, set `gpu`. The action installs Lupine
+Cloud's connection library next to the client shims and runs
 `lupine cdi generate`, so `docker run --gpus` gives containers the GPU, and the
 job's own steps get it too. Nothing is leased then: the job's first CUDA or
 NVML call gets the GPU, and every process in the job shares it.

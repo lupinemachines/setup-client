@@ -172,6 +172,17 @@ runs:
         LUPINE_LIB_PATH: ${{ steps.setup.outputs.lib-dir }}
       run: |
         set -euo pipefail
+        # Lupine Cloud's connection library, from the CLI's release: the
+        # client connects to Lupine Cloud with it.
+        tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "$tmp_dir"' EXIT
+        release=https://dl.lupine.sh/cli/latest
+        library=liblupine-cloud_linux_amd64.so
+        curl -fsSL --retry 3 --retry-delay 2 "$release/$library" -o "$tmp_dir/$library"
+        curl -fsSL --retry 3 --retry-delay 2 "$release/checksums-sha256.txt" -o "$tmp_dir/checksums-sha256.txt"
+        (cd "$tmp_dir" && grep " $library\$" checksums-sha256.txt | sha256sum -c -)
+        install -m 0644 "$tmp_dir/$library" "$LUPINE_LIB_PATH/liblupine-cloud.so"
+
         # Offline: the spec names these client libraries, the job's credential
         # and the GPU type. The job's first CUDA or NVML call gets the GPU.
         spec="$("$LUPINE_CLI" cdi generate --gpu "$INPUT_GPU" --format json)"
