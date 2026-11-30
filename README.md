@@ -76,7 +76,9 @@ To give the rest of the job a GPU, set `gpu`. The action installs Lupine
 Cloud's connection library next to the client shims and runs
 `lupine cdi generate`, so `docker run --gpus` gives containers the GPU, and the
 job's own steps get it too. Nothing is leased then: the job's first CUDA or
-NVML call gets the GPU, and every process in the job shares it.
+NVML call gets the GPU, and every process in the job shares it. The library
+presents the credential the OIDC step stored, which containers get read-only;
+neither the spec nor the job's environment holds it.
 
 ```yaml
 jobs:
