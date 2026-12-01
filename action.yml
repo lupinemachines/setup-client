@@ -26,18 +26,34 @@ inputs:
 outputs:
   lib-dir:
     description: Directory containing the LUPINE libcuda and libnvidia-ml shims.
-    value: ${{ steps.setup.outputs.lib-dir }}
+    value: ${{ steps.gpu.outputs.lib-dir || steps.setup.outputs.lib-dir }}
   libcuda:
     description: Path to the LUPINE libcuda.so.1 shim.
-    value: ${{ steps.setup.outputs.libcuda }}
+    value: ${{ steps.gpu.outputs.libcuda || steps.setup.outputs.libcuda }}
   libnvidia-ml:
     description: Path to the LUPINE libnvidia-ml.so.1 shim.
-    value: ${{ steps.setup.outputs.libnvidia-ml }}
+    value: ${{ steps.gpu.outputs.libnvidia-ml || steps.setup.outputs.libnvidia-ml }}
 runs:
   using: composite
   steps:
+    - name: Check runner and mode
+      id: mode
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$(uname -s)" != "Linux" ]; then
+          echo "setup-client currently supports Linux runners only." >&2
+          exit 1
+        fi
+        use_cloud=true
+        if [ -n "${LUPINE_SERVER:-}" ]; then
+          use_cloud=false
+        fi
+        echo "use-cloud=$use_cloud" >> "$GITHUB_OUTPUT"
+
     - name: Download LUPINE client release asset
       id: setup
+      if: ${{ steps.mode.outputs.use-cloud != 'true' || inputs.gpu == '' }}
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
@@ -52,11 +68,6 @@ runs:
             exit 1
           fi
         done
-
-        if [ "$(uname -s)" != "Linux" ]; then
-          echo "setup-client currently supports Linux runners only." >&2
-          exit 1
-        fi
 
         machine="$(uname -m)"
         case "$machine" in
@@ -116,11 +127,6 @@ runs:
         ln -sfn libcuda.so.1 "$install_dir/libcuda.so"
         ln -sfn libnvidia-ml.so.1 "$install_dir/libnvidia-ml.so"
 
-        use_cloud=true
-        if [ -n "${LUPINE_SERVER:-}" ]; then
-          use_cloud=false
-        fi
-
         {
           echo "LUPINE_HOME=$install_dir"
           echo "LUPINE_LIB_DIR=$install_dir"
@@ -133,12 +139,11 @@ runs:
           echo "lib-dir=$install_dir"
           echo "libcuda=$libcuda"
           echo "libnvidia-ml=$libnvidia_ml"
-          echo "use-cloud=$use_cloud"
         } >> "$GITHUB_OUTPUT"
 
     - name: Install Lupine Cloud CLI
       id: cli
-      if: ${{ steps.setup.outputs.use-cloud == 'true' }}
+      if: ${{ steps.mode.outputs.use-cloud == 'true' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -157,25 +162,52 @@ runs:
         echo "cli-path=$cli_path" >> "$GITHUB_OUTPUT"
 
     - name: Authenticate to Lupine with GitHub Actions OIDC
-      if: ${{ steps.setup.outputs.use-cloud == 'true' }}
+      if: ${{ steps.mode.outputs.use-cloud == 'true' }}
       shell: bash
       run: |
         set -euo pipefail
         "${{ steps.cli.outputs.cli-path }}" oidc github-actions
 
     - name: Attach the GPU
-      if: ${{ inputs.gpu != '' && steps.setup.outputs.use-cloud == 'true' }}
+      id: gpu
+      if: ${{ inputs.gpu != '' && steps.mode.outputs.use-cloud == 'true' }}
       shell: bash
       env:
         INPUT_GPU: ${{ inputs.gpu }}
         LUPINE_CLI: ${{ steps.cli.outputs.cli-path }}
       run: |
         set -euo pipefail
+        # Offline: the CLI carries the Lupine client and Lupine Cloud's
+        # connection library, and the spec mounts them with the credential the
+        # OIDC step stored. The job's first CUDA or NVML call gets the GPU.
+        spec="$("$LUPINE_CLI" cdi generate --gpu "$INPUT_GPU" --format json)"
         sudo mkdir -p /etc/cdi
-        "$LUPINE_CLI" cdi generate --gpu "$INPUT_GPU" --format json | sudo tee /etc/cdi/lupine.json >/dev/null
+        printf '%s\n' "$spec" | sudo tee /etc/cdi/lupine.json >/dev/null
 
-        # The job's own steps get the GPU too: its session, and the driver the
-        # spec gives containers.
-        jq -r '.devices[0].containerEdits.env[] | select(startswith("LUPINE_"))' /etc/cdi/lupine.json >> "$GITHUB_ENV"
-        libcuda="$(jq -r '.devices[0].containerEdits.mounts[] | select(.containerPath | endswith("/libcuda.so.1")) | .hostPath' /etc/cdi/lupine.json)"
-        echo "LD_LIBRARY_PATH=$(dirname "$libcuda"):${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+        libcuda="$(jq -r '.devices[0].containerEdits.mounts[] | select(.containerPath | endswith("/libcuda.so.1")) | .hostPath' <<<"$spec")"
+        libnvidia_ml="$(jq -r '.devices[0].containerEdits.mounts[] | select(.containerPath | endswith("/libnvidia-ml.so.1")) | .hostPath' <<<"$spec")"
+        credentials="$(jq -r '.devices[0].containerEdits.mounts[] | select(.containerPath == "/etc/lupine/credentials.json") | .hostPath' <<<"$spec")"
+        test -f "$libcuda"
+        test -f "$libnvidia_ml"
+        test -f "$credentials"
+        lib_dir="$(dirname "$libcuda")"
+        ln -sfn libcuda.so.1 "$lib_dir/libcuda.so"
+        ln -sfn libnvidia-ml.so.1 "$lib_dir/libnvidia-ml.so"
+
+        # The job's own steps get the GPU too, with the CLI's unpacked client
+        # and the credential the OIDC step stored.
+        {
+          jq -r '.devices[0].containerEdits.env[] | select(startswith("LUPINE_"))' <<<"$spec"
+          echo "LUPINE_CREDENTIALS=$credentials"
+          echo "LUPINE_HOME=$lib_dir"
+          echo "LUPINE_LIB_DIR=$lib_dir"
+          echo "LUPINE_LIBCUDA=$libcuda"
+          echo "LUPINE_LIB=$libcuda"
+          echo "LD_LIBRARY_PATH=$lib_dir:${LD_LIBRARY_PATH:-}"
+        } >> "$GITHUB_ENV"
+
+        {
+          echo "lib-dir=$lib_dir"
+          echo "libcuda=$libcuda"
+          echo "libnvidia-ml=$libnvidia_ml"
+        } >> "$GITHUB_OUTPUT"
