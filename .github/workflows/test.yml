@@ -97,5 +97,7 @@ jobs:
 
       - run: |
           docker run --rm --gpus all ubuntu:24.04 sh -c '
-            apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null
-            nvidia-smi --query-gpu=name --format=csv,noheader | grep H100'
+            set -e
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates python3 >/dev/null
+            nvidia-smi --query-gpu=name --format=csv,noheader | grep H100
+            timeout 30 python3 -c "import ctypes; lib = ctypes.CDLL(\"libcuda.so.1\"); assert lib.cuInit(0) == 0; n = ctypes.c_int(); assert lib.cuDeviceGetCount(ctypes.byref(n)) == 0 and n.value >= 1"'
